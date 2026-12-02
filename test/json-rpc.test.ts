@@ -214,6 +214,73 @@ describeMatrix("json-rpc", (t, { describe, it, expect }) => {
         { jsonrpc: "2.0", id: 1, result: "Received Hello Batch on path /json-rpc" },
       ]);
     });
+
+    it("should limit the number of concurrently running batch items", async () => {
+      let active = 0;
+      let peak = 0;
+      t.app.post(
+        "/json-rpc",
+        defineJsonRpcHandler({
+          methods: {
+            delayed: async ({ params }) => {
+              active++;
+              peak = Math.max(peak, active);
+              await new Promise((resolve) => setTimeout(resolve, 20));
+              active--;
+              return params;
+            },
+          },
+          maxBatchConcurrency: 2,
+        }),
+      );
+      const batch = Array.from({ length: 6 }, (_, i) => ({
+        jsonrpc: "2.0",
+        method: "delayed",
+        params: { index: i },
+        id: i,
+      }));
+      const result = await t.fetch("/json-rpc", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(batch),
+      });
+
+      expect(await result.json()).toHaveLength(batch.length);
+      expect(peak).toBe(2);
+    });
+
+    it("should preserve batch response order when requests finish out of order", async () => {
+      t.app.post(
+        "/json-rpc",
+        defineJsonRpcHandler({
+          methods: {
+            delayed: async ({ params }) => {
+              const { delay, value } = params as { delay: number; value: string };
+              await new Promise((resolve) => setTimeout(resolve, delay));
+              return value;
+            },
+          },
+          maxBatchConcurrency: 4,
+        }),
+      );
+      const batch = [
+        { jsonrpc: "2.0", method: "delayed", params: { delay: 30, value: "first" }, id: 1 },
+        { jsonrpc: "2.0", method: "delayed", params: { delay: 0, value: "notify" } },
+        { jsonrpc: "2.0", method: "delayed", params: { delay: 0, value: "second" }, id: 2 },
+        { jsonrpc: "2.0", method: "delayed", params: { delay: 15, value: "third" }, id: 3 },
+      ];
+      const result = await t.fetch("/json-rpc", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(batch),
+      });
+
+      expect(await result.json()).toEqual([
+        { jsonrpc: "2.0", id: 1, result: "first" },
+        { jsonrpc: "2.0", id: 2, result: "second" },
+        { jsonrpc: "2.0", id: 3, result: "third" },
+      ]);
+    });
   });
 
   describe("error handling", () => {

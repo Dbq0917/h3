@@ -245,6 +245,10 @@ export {
 
 export { defineJsonRpcHandler, defineJsonRpcWebSocketHandler } from "./utils/json-rpc.ts";
 
+// Concurrency
+
+export { type MapConcurrentOptions, mapConcurrent } from "./utils/concurrency.ts";
+
 export type {
   JsonRpcParams,
   JsonRpcRequest,

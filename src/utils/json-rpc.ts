@@ -4,6 +4,7 @@ import type { H3Event } from "../event.ts";
 import { defineHandler } from "../handler.ts";
 import { defineWebSocketHandler } from "./ws.ts";
 import { isCorsOriginAllowed } from "./internal/cors.ts";
+import { mapConcurrent } from "./concurrency.ts";
 import { HTTPError } from "../error.ts";
 import { HTTPResponse } from "../response.ts";
 
@@ -69,6 +70,9 @@ const INVALID_PARAMS = -32_602; // Invalid method parameter(s).
 // Default upper bound for the number of requests in a single batch.
 const DEFAULT_MAX_BATCH_SIZE = 50;
 
+// Default upper bound for concurrently running requests within a single batch.
+const DEFAULT_MAX_BATCH_CONCURRENCY = Infinity;
+
 /**
  * Creates an H3 event handler that implements the JSON-RPC 2.0 specification.
  *
@@ -103,17 +107,29 @@ export function defineJsonRpcHandler<RequestT extends EventHandlerRequest = Even
     /**
      * Maximum number of requests allowed in a single batch.
      *
-     * Every batch item is dispatched concurrently, so an unbounded batch turns
-     * one HTTP request into an arbitrary number of method invocations
-     * (per-request rate limiters and quotas count it once) and fans out to
-     * upstreams and database pools. Batches larger than this are rejected with
-     * an `Invalid Request` (`-32600`) error.
+     * An unbounded batch turns one HTTP request into an arbitrary number of
+     * method invocations (per-request rate limiters and quotas count it once)
+     * and fans out to upstreams and database pools. Batches larger than this
+     * are rejected with an `Invalid Request` (`-32600`) error.
      *
      * Set to `Infinity` to disable the limit.
      *
      * @default 50
      */
     maxBatchSize?: number;
+
+    /**
+     * Maximum number of batch items allowed to execute concurrently.
+     *
+     * Limits how many method handlers in one batch run at once. Responses are
+     * always returned in request order, and notifications still execute but do
+     * not produce response entries.
+     *
+     * Set to `Infinity` to run the whole batch concurrently (the default).
+     *
+     * @default Infinity
+     */
+    maxBatchConcurrency?: number;
 
     /**
      * Require a JSON `Content-Type` (`application/json`, `application/json-rpc`
@@ -162,6 +178,7 @@ export function defineJsonRpcHandler<RequestT extends EventHandlerRequest = Even
 ): EventHandler<RequestT> {
   const methodMap = createMethodMap(opts.methods);
   const maxBatchSize = opts.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE;
+  const maxBatchConcurrency = opts.maxBatchConcurrency ?? DEFAULT_MAX_BATCH_CONCURRENCY;
   const handler = async (event: H3Event) => {
     // JSON-RPC requests MUST be POST.
     if (event.req.method !== "POST") {
@@ -190,7 +207,13 @@ export function defineJsonRpcHandler<RequestT extends EventHandlerRequest = Even
       }
       return createJsonRpcError(null, PARSE_ERROR, "Parse error");
     }
-    const result = await processJsonRpcBody(body, methodMap, event, maxBatchSize);
+    const result = await processJsonRpcBody(
+      body,
+      methodMap,
+      event,
+      maxBatchSize,
+      maxBatchConcurrency,
+    );
     return result === undefined ? new HTTPResponse("", { status: 202 }) : result;
   };
   return defineHandler<RequestT>({ ...opts, handler });
@@ -292,9 +315,9 @@ export function defineJsonRpcWebSocketHandler(opts: {
   /**
    * Maximum number of requests allowed in a single batch message.
    *
-   * Batch items are dispatched concurrently, so an unbounded batch lets a
-   * single message fan out to an arbitrary number of method invocations.
-   * Larger batches are rejected with an `Invalid Request` (`-32600`) error.
+   * An unbounded batch lets a single message fan out to an arbitrary number of
+   * method invocations. Larger batches are rejected with an `Invalid Request`
+   * (`-32600`) error.
    *
    * Set to `Infinity` to disable the limit.
    *
@@ -302,10 +325,23 @@ export function defineJsonRpcWebSocketHandler(opts: {
    */
   maxBatchSize?: number;
 
+  /**
+   * Maximum number of batch items allowed to execute concurrently.
+   *
+   * Responses are always returned in request order, and notifications still
+   * execute but do not produce response entries.
+   *
+   * Set to `Infinity` to run the whole batch concurrently (the default).
+   *
+   * @default Infinity
+   */
+  maxBatchConcurrency?: number;
+
   hooks?: Partial<Omit<WebSocketHooks, "message">>;
 }): EventHandler {
   const methodMap = createMethodMap(opts.methods);
   const maxBatchSize = opts.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE;
+  const maxBatchConcurrency = opts.maxBatchConcurrency ?? DEFAULT_MAX_BATCH_CONCURRENCY;
   return defineWebSocketHandler({
     ...opts.hooks,
     async message(peer, message) {
@@ -316,7 +352,13 @@ export function defineJsonRpcWebSocketHandler(opts: {
         peer.send(JSON.stringify(createJsonRpcError(null, PARSE_ERROR, "Parse error")));
         return;
       }
-      const result = await processJsonRpcBody(body, methodMap, peer, maxBatchSize);
+      const result = await processJsonRpcBody(
+        body,
+        methodMap,
+        peer,
+        maxBatchSize,
+        maxBatchConcurrency,
+      );
       if (result !== undefined) {
         peer.send(JSON.stringify(result));
       }
@@ -351,6 +393,7 @@ async function processJsonRpcBody<C extends H3Event | WebSocketPeer>(
   methodMap: Record<string, (data: JsonRpcRequest, context: C) => unknown | Promise<unknown>>,
   context: C,
   maxBatchSize: number,
+  maxBatchConcurrency: number,
 ): Promise<JsonRpcResponse | JsonRpcResponse[] | undefined> {
   // Body must be a non-null object or array.
   // Note: parsing already succeeded here, so a primitive body is not a Parse
@@ -366,8 +409,7 @@ async function processJsonRpcBody<C extends H3Event | WebSocketPeer>(
     return createJsonRpcError(null, INVALID_REQUEST, "Invalid Request");
   }
 
-  // Bound the fan-out: every item is dispatched concurrently below, so an
-  // unbounded batch amplifies one request into unlimited method invocations.
+  // Bound the batch fan-out before dispatching any item.
   if (requests.length > maxBatchSize) {
     return createJsonRpcError(
       null,
@@ -376,8 +418,10 @@ async function processJsonRpcBody<C extends H3Event | WebSocketPeer>(
     );
   }
 
-  const responses = await Promise.all(
-    requests.map((raw) => processJsonRpcMethod(raw, methodMap, context)),
+  const responses = await mapConcurrent(
+    requests,
+    (raw) => processJsonRpcMethod(raw, methodMap, context),
+    { concurrency: maxBatchConcurrency },
   );
 
   // Filter out notifications (undefined responses) before returning.
