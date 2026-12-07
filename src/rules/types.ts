@@ -1,4 +1,5 @@
 import type { Middleware } from "../types/handler.ts";
+import type { HTTPMethod } from "../types/h3.ts";
 import type { ResolvedRouteRules } from "../types/route-rules.ts";
 import type { CorsOptions } from "../utils/cors.ts";
 import type { ProxyOptions } from "../utils/proxy.ts";
@@ -8,6 +9,30 @@ export type { BuiltinRouteRules, ResolvedRouteRules, RouteRules } from "../types
 
 /** Valid HTTP status code (100–599). Kept loose (`number`) for portability. */
 export type HTTPStatus = number;
+
+/**
+ * Declarative options for a `methods` (or `method`) route rule.
+ *
+ * A plain method / array is the common form. The object form exists for callers
+ * that prefer a named option; both `allow` and `methods` are accepted.
+ */
+export type MethodsRuleOptions =
+  | string
+  | readonly string[]
+  | {
+      allow?: string | readonly string[];
+      allowed?: string | readonly string[];
+      methods?: string | readonly string[];
+    };
+
+/** Alias for {@link MethodsRuleOptions}, matching the `method` rule key. */
+export type MethodRuleOptions = MethodsRuleOptions;
+
+/** Normalized `methods` rule options: methods are uppercase and `GET` implies `HEAD`. */
+export type ResolvedMethodsRuleOptions = HTTPMethod[];
+
+/** Alias for {@link ResolvedMethodsRuleOptions}, matching the `method` rule key. */
+export type ResolvedMethodRuleOptions = ResolvedMethodsRuleOptions;
 
 /** Declarative options for a `cache` route rule. */
 export interface CacheRuleOptions {
@@ -118,6 +143,19 @@ export interface RouteRuleConfig {
    */
   cors?: CorsOptions | boolean;
 
+  /**
+   * Restrict this route group to the listed HTTP methods. Any other request is
+   * answered with `405 Method Not Allowed` before the handler runs, with an
+   * `Allow` header listing exactly the allowed methods.
+   *
+   * `HEAD` is allowed automatically whenever `GET` is allowed. `false` disables
+   * a methods rule inherited from a less-specific pattern.
+   */
+  methods?: MethodsRuleOptions | false;
+
+  /** Alias for {@link methods}. */
+  method?: MethodsRuleOptions | false;
+
   // Shortcuts
 
   /** Enable stale-while-revalidate, optionally with a `maxAge` in seconds. */
@@ -184,8 +222,8 @@ export interface RuleHandler<K extends RouteRuleName = RouteRuleName> {
   /**
    * Execution order, lower runs first (outermost). Defaults to `0`, which is
    * outside every built-in that can short-circuit (`redirect` 1, `proxy` 2,
-   * `cache` 3) and inside `cors` (-3) and `headers` (-1); `-2` is left free for
-   * a gate that must also precede `headers`.
+   * `cache` 3) and inside `cors` (-3) and `headers` (-1); the built-in `methods`
+   * gate uses `-2`, still outside `headers`.
    *
    * Two handlers must not share an order when one of them can answer without
    * calling `next()` — the tie is broken by rule name, which is deterministic

@@ -113,7 +113,16 @@ function emptyRouteRules(): MatchedRouteRules {
   return Object.create(null) as MatchedRouteRules;
 }
 
-export function mergeRuleOptions(current: unknown, incoming: unknown): unknown {
+export function mergeRuleOptions(current: unknown, incoming: unknown, ruleName?: string): unknown {
+  // A methods allowlist is a complete permission, not an object to merge key by
+  // key: a narrower list must replace the broader one wholesale. Object-shaped
+  // methods options still shallow-merge normally (`allow: [...]` replaces).
+  if (
+    (ruleName === "methods" || ruleName === "method") &&
+    (Array.isArray(current) || Array.isArray(incoming))
+  ) {
+    return incoming;
+  }
   return isMergeableObject(current) && isMergeableObject(incoming)
     ? { ...current, ...incoming }
     : incoming;
@@ -228,7 +237,7 @@ function mergeRouteRule(
       delete routeRules[name];
       return;
     }
-    currentRule.options = mergeRuleOptions(currentRule.options, rule.options) as never;
+    currentRule.options = mergeRuleOptions(currentRule.options, rule.options, ruleName) as never;
     currentRule.route = rule.route;
     if (currentRule.params || params) {
       currentRule.params = { ...currentRule.params, ...params };

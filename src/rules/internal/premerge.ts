@@ -196,7 +196,7 @@ function mergeChainRule(
       merged.delete(entry.name);
       return;
     }
-    current.options = mergeRuleOptions(current.options, entry.options);
+    current.options = mergeRuleOptions(current.options, entry.options, entry.name);
     current.route = entry.route;
     if (!current.paramRoutes.includes(entry.route)) {
       current.paramRoutes.push(entry.route);

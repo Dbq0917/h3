@@ -7,8 +7,10 @@ import {
 } from "./internal/key.ts";
 import { isHostPositionSplat } from "./handlers/_splat.ts";
 import { mergeRuleOptions } from "./merge.ts";
+import type { HTTPMethod } from "../types/h3.ts";
 import type {
   CacheRuleOptions,
+  MethodsRuleOptions,
   NormalizedRouteRules,
   ProxyRuleOptions,
   RedirectRuleOptions,
@@ -43,8 +45,17 @@ export function normalizeRouteRules(
     validateBuiltinRules(routeConfig, canonicalKey);
 
     // Fixed reconstruction order keeps compiler output deterministic.
-    const { redirect, proxy, cors, swr, cache, ...rest } = routeConfig;
+    const { redirect, proxy, cors, swr, cache, methods, method: methodRule, ...rest } = routeConfig;
     const routeRules: Record<string, unknown> = rest;
+
+    if (methods !== undefined) {
+      routeRules.methods =
+        methods === false ? false : normalizeMethods(methods, "methods", canonicalKey);
+    }
+    if (methodRule !== undefined) {
+      routeRules.method =
+        methodRule === false ? false : normalizeMethods(methodRule, "method", canonicalKey);
+    }
 
     if (redirect) {
       const authored: { to?: string; status?: number } =
@@ -119,7 +130,9 @@ export function normalizeRouteRules(
           `[h3] rules: \`${name}\` is a reserved name and cannot be used as a rule for \`${canonicalKey}\``,
         );
       }
-      if (Array.isArray(routeRules[name])) {
+      // `methods`/`method` are normalized to arrays by their own rule; they
+      // replace as a unit instead of shallow-merging into an index-keyed object.
+      if (Array.isArray(routeRules[name]) && name !== "methods" && name !== "method") {
         throw new Error(
           `[h3] rules: \`${name}\` rule for \`${canonicalKey}\` is an array — rule options cannot be top-level arrays (ambiguous merge semantics); wrap it in an object`,
         );
@@ -130,7 +143,7 @@ export function normalizeRouteRules(
     const existing = normalizedRules[canonicalKey];
     if (existing) {
       for (const [name, options] of Object.entries(routeRules)) {
-        existing[name] = mergeRuleOptions(existing[name], options);
+        existing[name] = mergeRuleOptions(existing[name], options, name);
       }
     } else {
       normalizedRules[canonicalKey] = routeRules as NormalizedRouteRules;
@@ -177,8 +190,78 @@ const BUILTIN_RULE_NAMES: readonly (keyof RouteRuleConfig)[] = [
   "redirect",
   "proxy",
   "cors",
+  "methods",
+  "method",
   "swr",
 ];
+
+/**
+ * Normalize an authored methods rule into its canonical uppercase allowlist.
+ * `HEAD` is appended whenever `GET` is allowed, so the gate and the `Allow`
+ * header always describe the same set.
+ */
+function normalizeMethods(
+  value: MethodsRuleOptions,
+  ruleName: "methods" | "method",
+  canonicalKey: string,
+): HTTPMethod[] {
+  if (typeof value === "string") {
+    return normalizeMethodList(value, ruleName, canonicalKey);
+  }
+  if (Array.isArray(value)) {
+    return normalizeMethodList(value, ruleName, canonicalKey);
+  }
+  if (value && typeof value === "object") {
+    const lists: string[] = [];
+    if ("allow" in value && value.allow !== undefined) {
+      lists.push(...normalizeMethodList(value.allow, ruleName, canonicalKey));
+    }
+    if ("allowed" in value && value.allowed !== undefined) {
+      lists.push(...normalizeMethodList(value.allowed, ruleName, canonicalKey));
+    }
+    if ("methods" in value && value.methods !== undefined) {
+      lists.push(...normalizeMethodList(value.methods, ruleName, canonicalKey));
+    }
+    if (lists.length === 0) {
+      throw new Error(
+        `[h3] rules: \`${ruleName}\` rule for \`${canonicalKey}\` needs an \`allow\`, \`allowed\`, or \`methods\` list`,
+      );
+    }
+    return normalizeMethodList(lists, ruleName, canonicalKey);
+  }
+  throw new Error(
+    `[h3] rules: \`${ruleName}\` rule for \`${canonicalKey}\` must be an HTTP method, an array of methods, or an object with an \`allow\`/\`allowed\`/\`methods\` list`,
+  );
+}
+
+function normalizeMethodList(
+  value: string | readonly string[],
+  ruleName: "methods" | "method",
+  canonicalKey: string,
+): HTTPMethod[] {
+  const entries = Array.isArray(value) ? value : [value];
+  const allowed = new Set<HTTPMethod>();
+  for (const entry of entries) {
+    // Allow a comma/whitespace separated string in either position, so
+    // `methods: "GET, POST"` and `methods: ["GET, POST"]` both read naturally.
+    for (const token of String(entry).split(/[,\s]+/)) {
+      if (!token) {
+        continue;
+      }
+      const method = token.toUpperCase();
+      if (!HTTP_METHODS.has(method)) {
+        throw new Error(
+          `[h3] rules: \`${ruleName}\` rule for \`${canonicalKey}\` has an unrecognized HTTP method \`${token}\` — use one of ${[...HTTP_METHODS].join(", ")}`,
+        );
+      }
+      allowed.add(method as HTTPMethod);
+    }
+  }
+  if (allowed.has("GET") && !allowed.has("HEAD")) {
+    allowed.add("HEAD");
+  }
+  return [...allowed];
+}
 
 /**
  * Reject built-in rule shapes that can only misbehave at runtime.

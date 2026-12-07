@@ -1,6 +1,7 @@
 import type { RuleHandlers } from "../types.ts";
 import { cors } from "./cors.ts";
 import { headers } from "./headers.ts";
+import { method, methods } from "./methods.ts";
 import { redirect } from "./redirect.ts";
 
 // Keep DEFAULT_RUNTIME_RULES (src/rules/compiler/runtime-rules.ts) in sync when
@@ -14,4 +15,6 @@ export const ruleHandlers: RuleHandlers = {
   headers,
   redirect,
   cors,
+  methods,
+  method,
 };

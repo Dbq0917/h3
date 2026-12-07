@@ -1,4 +1,9 @@
-import type { CacheRuleOptions, ProxyRuleOptions, RedirectRuleOptions } from "../rules/types.ts";
+import type {
+  CacheRuleOptions,
+  ProxyRuleOptions,
+  RedirectRuleOptions,
+  ResolvedMethodsRuleOptions,
+} from "../rules/types.ts";
 import type { CorsOptions } from "../utils/cors.ts";
 
 /**
@@ -49,6 +54,8 @@ export interface BuiltinRouteRules {
   proxy?: ProxyRuleOptions;
   cache?: CacheRuleOptions;
   cors?: CorsOptions;
+  methods?: ResolvedMethodsRuleOptions;
+  method?: ResolvedMethodsRuleOptions;
 }
 
 /**

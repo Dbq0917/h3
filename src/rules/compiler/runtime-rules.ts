@@ -8,6 +8,8 @@ export const DEFAULT_RUNTIME_RULES: Readonly<Record<string, RuntimeRuleImport>> 
   proxy: "h3/rules/proxy",
   cache: "h3/rules/cache",
   cors: "h3/rules",
+  methods: "h3/rules",
+  method: "h3/rules",
 });
 
 /** Module and optional named export for a generated rule-handler import. */

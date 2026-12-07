@@ -28,6 +28,7 @@ export { ruleHandlers } from "./handlers/index.ts";
 export { headers } from "./handlers/headers.ts";
 export { redirect } from "./handlers/redirect.ts";
 export { cors } from "./handlers/cors.ts";
+export { method, methods } from "./handlers/methods.ts";
 // `proxy`/`cache` handlers are opt-in subpaths (h3/rules/proxy, h3/rules/cache)
 // so proxyRequest/ocache stay out of bundles that don't use them; this factory
 // builds a cache handler from an injected `defineCachedHandler`.
@@ -44,6 +45,10 @@ export type {
   BuiltinRouteRules,
   NormalizedRouteRules,
   CacheRuleOptions,
+  MethodRuleOptions,
+  MethodsRuleOptions,
+  ResolvedMethodRuleOptions,
+  ResolvedMethodsRuleOptions,
   RedirectRuleOptions,
   ProxyRuleOptions,
   MatchedRouteRule,
